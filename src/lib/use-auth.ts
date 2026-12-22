@@ -18,5 +18,12 @@ export function useAuth() {
     return () => data.subscription.unsubscribe()
   }, [])
 
-  return { required: !!supabase, signedIn }
+  // Also works when the session has already expired.
+  const signOut = async () => {
+    await supabase?.auth.signOut({ scope: 'local' }).catch(() => {})
+    localStorage.removeItem(FLAG)
+    setSignedIn(false)
+  }
+
+  return { required: !!supabase, signedIn, signOut }
 }

@@ -1,110 +1,116 @@
-import { Trash2 } from 'lucide-react'
-import { Fragment, useState, type ChangeEvent, type ReactNode } from 'react'
-import { ConfirmButton } from '@/components/confirm-button'
+import { Pencil, Search, Trash2 } from 'lucide-react'
+import { Fragment, useDeferredValue, useState } from 'react'
 import { RoutineIcon } from '@/components/routine-icon'
 import { ScreenTitle } from '@/components/screen-title'
-import { Segmented } from '@/components/segmented'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { describeExercise, prettyDate, today } from '@/lib/format'
+import { WorkoutEditor } from '@/components/workout-editor'
+import { describeExercise, prettyDate } from '@/lib/format'
 import type { SetData } from '@/lib/use-data'
-import { byDate, isValidData, restore, ROUTINES, type Data, type Unit } from '@/lib/workouts'
+import { byDate, editDraft, ROUTINES, saveEdit, type Data, type Draft, type RoutineKey, type Workout } from '@/lib/workouts'
 
-export function HistoryScreen({ data, setData, children }: { data: Data; setData: SetData; children?: ReactNode }) {
-  const workouts = [...data.workouts].sort(byDate).reverse()
-  const month = (iso: string) => new Date(`${iso}T12:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+const PAGE = 20
+const month = (iso: string) => new Date(`${iso}T12:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+
+type Props = {
+  data: Data
+  setData: SetData
+  editing: Draft | null
+  setEditing: (draft: Draft | null) => void
+  onDelete: (workout: Workout) => void
+}
+
+export function HistoryScreen({ data, setData, editing, setEditing, onDelete }: Props) {
+  const [query, setQuery] = useState('')
+  const [routine, setRoutine] = useState<RoutineKey | null>(null)
+  const [limit, setLimit] = useState(PAGE)
+  const words = useDeferredValue(query).toLowerCase().split(/\s+/).filter(Boolean)
+
+  if (editing) {
+    return (
+      <WorkoutEditor mode="edit" workouts={data.workouts} draft={editing} onChange={setEditing} onCancel={() => setEditing(null)}
+        onSave={(workout) => { setData((d) => saveEdit(d, workout, Date.now())); setEditing(null) }} />
+    )
+  }
+
+  const found = data.workouts
+    .filter((w) => !routine || w.routine === routine)
+    .filter((w) => {
+      if (!words.length) return true
+      const text = [ROUTINES[w.routine].label, month(w.date), prettyDate(w.date), w.note, ...w.exercises.flatMap((e) => [e.name, e.note])].join(' ').toLowerCase()
+      return words.every((word) => text.includes(word))
+    })
+    .sort(byDate).reverse()
+  const shown = found.slice(0, limit)
+  const filtered = !!routine || words.length > 0
 
   return (
     <div className="space-y-3">
-      <ScreenTitle eyebrow={`${workouts.length} saved`}>History</ScreenTitle>
-      {!workouts.length && (
-        <p className="rounded-3xl bg-card p-8 text-center text-muted-foreground">Your finished workouts will appear here.</p>
+      <ScreenTitle eyebrow={filtered ? `${found.length} of ${data.workouts.length}` : `${data.workouts.length} saved`}>History</ScreenTitle>
+      {data.workouts.length > 0 && (
+        <>
+          <div className="relative">
+            <Search aria-hidden className="absolute top-3 left-4 size-5 text-muted-foreground" />
+            <Input type="search" aria-label="Search workouts" placeholder="Exercise, note or month" value={query}
+              className="h-11 rounded-full border-0 bg-card pl-11 dark:bg-card"
+              onChange={(e) => { setQuery(e.target.value); setLimit(PAGE) }} />
+          </div>
+          <div role="group" aria-label="Routine" className="flex flex-wrap gap-2">
+            {(Object.keys(ROUTINES) as RoutineKey[]).map((key) => (
+              <button key={key} type="button" aria-pressed={routine === key}
+                onClick={() => { setRoutine(routine === key ? null : key); setLimit(PAGE) }}
+                className="h-11 rounded-full bg-card px-4 text-sm font-semibold aria-pressed:bg-primary aria-pressed:text-primary-foreground">
+                {ROUTINES[key].label}
+              </button>
+            ))}
+          </div>
+        </>
       )}
-      {workouts.map((w, i) => (
+      {!found.length && (
+        <p className="rounded-3xl bg-card p-8 text-center text-muted-foreground">
+          {filtered ? 'No workouts match.' : 'Your finished workouts will appear here.'}
+        </p>
+      )}
+      {shown.map((w, i) => (
         <Fragment key={w.id}>
-          {(i === 0 || month(w.date) !== month(workouts[i - 1].date)) && <h2 className="pt-2 text-xl font-bold">{month(w.date)}</h2>}
+          {(i === 0 || month(w.date) !== month(shown[i - 1].date)) && <h2 className="pt-2 text-xl font-bold">{month(w.date)}</h2>}
           <Card className="rounded-3xl border-0 ring-0">
             <CardContent className="space-y-3">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-1">
                 <RoutineIcon routine={w.routine} />
-                <div className="flex-1">
+                <div className="ml-2 flex-1">
                   <h3 className="font-bold">{ROUTINES[w.routine].label}</h3>
                   <p className="text-sm text-muted-foreground">{prettyDate(w.date)}</p>
                 </div>
-                <ConfirmButton title="Delete this workout?" description="This cannot be undone." action="Delete"
-                  onConfirm={() => setData((d) => ({
-                    ...d,
-                    workouts: d.workouts.filter((x) => x.id !== w.id),
-                    deleted: [...(d.deleted ?? []), w.id],
-                    revived: d.revived?.filter((id) => id !== w.id),
-                  }))}>
-                  <Trash2 aria-hidden /><span className="sr-only">Delete</span>
-                </ConfirmButton>
+                <Button variant="ghost" className="size-11 rounded-full" aria-label={`Edit ${ROUTINES[w.routine].label}, ${prettyDate(w.date)}`}
+                  onClick={() => { setEditing(editDraft(w)); window.scrollTo(0, 0) }}>
+                  <Pencil className="size-5" />
+                </Button>
+                <Button variant="ghost" className="size-11 rounded-full text-destructive"
+                  aria-label={`Delete ${ROUTINES[w.routine].label}, ${prettyDate(w.date)}`} onClick={() => onDelete(w)}>
+                  <Trash2 className="size-5" />
+                </Button>
               </div>
               <ul className="divide-y text-sm">
-                {w.exercises.map((ex) => (
-                  <li key={ex.name} className="py-2 last:pb-0">
+                {w.exercises.map((ex, j) => (
+                  <li key={j} className="py-2 last:pb-0">
                     <p className="font-semibold">{ex.name}</p>
                     <p className="text-muted-foreground tabular-nums">{describeExercise(ex, w.unit, data.unit)}</p>
+                    {ex.note && <p className="text-muted-foreground italic">“{ex.note}”</p>}
                   </li>
                 ))}
               </ul>
+              {w.note && <p className="text-sm text-muted-foreground italic">“{w.note}”</p>}
             </CardContent>
           </Card>
         </Fragment>
       ))}
-      <Settings data={data} setData={setData} />
-      {children}
+      {found.length > limit && (
+        <Button variant="secondary" className="h-12 w-full rounded-full" onClick={() => setLimit(limit + PAGE)}>
+          Show more ({found.length - limit} left)
+        </Button>
+      )}
     </div>
-  )
-}
-
-function Settings({ data, setData }: { data: Data; setData: SetData }) {
-  const [message, setMessage] = useState('')
-  const [pending, setPending] = useState<Pick<Data, 'unit' | 'workouts'> | null>(null)
-
-  const download = () => {
-    const blob = new Blob([JSON.stringify({ unit: data.unit, workouts: data.workouts }, null, 2)], { type: 'application/json' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `workouts-${today()}.json`
-    a.click()
-    URL.revokeObjectURL(a.href)
-  }
-
-  const read = async (e: ChangeEvent<HTMLInputElement>) => {
-    setMessage('')
-    setPending(null)
-    try {
-      const next: unknown = JSON.parse((await e.target.files?.[0]?.text()) ?? '')
-      if (!isValidData(next)) throw new Error('invalid')
-      setPending(next)
-    } catch {
-      setMessage('That file is not a valid backup.')
-    }
-  }
-
-  return (
-    <Card className="mt-6 rounded-3xl border-0 ring-0">
-      <CardHeader><CardTitle>Settings</CardTitle></CardHeader>
-      <CardContent className="space-y-3">
-        <Segmented label="Weight unit" value={data.unit}
-          options={[{ value: 'lb', label: 'Pounds' }, { value: 'kg', label: 'Kilograms' }]}
-          onChange={(unit: Unit) => setData((d) => ({ ...d, unit }))} />
-        <p className="text-sm text-muted-foreground">Workouts are saved only on this device. Download a backup now and then.</p>
-        <Button variant="secondary" className="h-11 w-full" onClick={download}>Download backup</Button>
-        <p className="text-sm text-muted-foreground">Restore from a backup:</p>
-        <Input type="file" className="h-11" accept=".json,application/json" aria-label="Restore from backup" onChange={read} />
-        {pending && (
-          <ConfirmButton title="Restore this backup?" action="Restore"
-            description={`Adds any of the ${pending.workouts.length} workouts in this backup that are missing here.`}
-            onConfirm={() => { setData((d) => restore(d, pending.workouts)); setPending(null) }}>
-            Restore this backup
-          </ConfirmButton>
-        )}
-        {message && <p role="alert" className="text-sm text-destructive">{message}</p>}
-      </CardContent>
-    </Card>
   )
 }

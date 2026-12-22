@@ -1,13 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from './supabase'
-import { plan, type Row } from './sync'
+import { merge, plan, type Row } from './sync'
 import type { SetData } from './use-data'
 import type { Data } from './workouts'
 
-export type SyncStatus = 'off' | 'syncing' | 'synced' | 'waiting'
+export type SyncState =
+  | { status: 'off' | 'syncing' | 'synced' | 'offline' | 'signed-out' }
+  | { status: 'error'; message: string }
+
+class SignedOut extends Error {}
+
+function explain(error: unknown): SyncState {
+  if (error instanceof SignedOut) return { status: 'signed-out' }
+  const message = (error as { message?: string })?.message ?? 'Unknown problem'
+  if (!navigator.onLine || /failed to fetch|load failed|networkerror|network request/i.test(message)) return { status: 'offline' }
+  return { status: 'error', message }
+}
 
 export function useSync(data: Data, setData: SetData, signedIn: boolean) {
-  const [status, setStatus] = useState<SyncStatus>('off')
+  const [state, setState] = useState<SyncState>({ status: 'off' })
   const latest = useRef(data)
   latest.current = data
   const busy = useRef(false)
@@ -18,12 +29,13 @@ export function useSync(data: Data, setData: SetData, signedIn: boolean) {
     if (!supabase || !active) return
     if (busy.current) { again.current = true; return }
     busy.current = true
-    setStatus('syncing')
+    setState({ status: 'syncing' })
     try {
       do {
         again.current = false
-        const { data: session } = await supabase.auth.getSession()
-        if (!session.session) throw new Error('no session')
+        const { data: auth, error: authError } = await supabase.auth.getSession()
+        if (authError) throw authError
+        if (!auth.session) throw new SignedOut()
         const rows: Row[] = []
         // The API returns at most 1000 rows at a time.
         for (let from = 0; ; from += 1000) {
@@ -33,39 +45,36 @@ export function useSync(data: Data, setData: SetData, signedIn: boolean) {
           if (page.length < 1000) break
         }
         const { workouts, deleted = [], revived = [] } = latest.current
-        const { upload, erase, add, drop } = plan({ workouts, deleted, revived }, rows)
+        const { upload, erase, take, drop } = plan({ workouts, deleted, revived }, rows)
         const now = new Date().toISOString()
         const changes = [
-          ...upload.map((w) => ({ id: w.id, data: w, deleted: false, updated_at: now })),
+          ...upload.map((w) => ({ id: w.id, data: w as unknown, deleted: false, updated_at: now })),
           ...erase.map((id) => ({ id, data: null, deleted: true, updated_at: now })),
         ]
         if (changes.length) {
           const { error } = await supabase.from('workouts').upsert(changes, { onConflict: 'user_id,id' })
           if (error) throw error
         }
-        setData((d) => {
-          const have = new Set(d.workouts.map((w) => w.id))
-          const gone = new Set(d.deleted)
-          const incoming = add.filter((w) => !have.has(w.id) && !gone.has(w.id))
-          const sentDeletes = new Set(deleted)
-          const sentRevivals = new Set(revived)
-          const stillDeleted = (d.deleted ?? []).filter((id) => !sentDeletes.has(id))
-          const stillRevived = (d.revived ?? []).filter((id) => !sentRevivals.has(id))
-          // Returning the same object avoids a pointless save and re-sync.
-          if (!incoming.length && !drop.length && stillDeleted.length === gone.size && stillRevived.length === (d.revived?.length ?? 0)) return d
-          return { ...d, workouts: [...d.workouts.filter((w) => !drop.includes(w.id)), ...incoming], deleted: stillDeleted, revived: stillRevived }
-        })
+        // Returning the same object avoids a pointless save and another sync.
+        if (take.length || drop.length || deleted.length || revived.length) {
+          setData((d) => ({
+            ...d,
+            workouts: take.length || drop.length ? merge(d.workouts, take, drop, new Set(d.deleted)) : d.workouts,
+            deleted: (d.deleted ?? []).filter((id) => !deleted.includes(id)),
+            revived: (d.revived ?? []).filter((id) => !revived.includes(id)),
+          }))
+        }
       } while (again.current)
-      setStatus('synced')
-    } catch {
-      // Offline or the server is unreachable: everything stays on the phone until next time.
-      setStatus('waiting')
+      setState({ status: 'synced' })
+    } catch (error) {
+      setState(explain(error))
     } finally {
       busy.current = false
     }
   }, [active, setData])
 
-  useEffect(() => { void sync() }, [sync, data.workouts, data.deleted])
+  // Only real changes to the log start a sync, not every keystroke in a draft.
+  useEffect(() => { void sync() }, [sync, data.workouts])
   useEffect(() => {
     const wake = () => { if (document.visibilityState === 'visible') void sync() }
     window.addEventListener('online', wake)
@@ -76,5 +85,5 @@ export function useSync(data: Data, setData: SetData, signedIn: boolean) {
     }
   }, [sync])
 
-  return active ? status : 'off'
+  return { state: active ? state : ({ status: 'off' } as SyncState), retry: sync }
 }

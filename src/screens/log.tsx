@@ -1,33 +1,37 @@
-import { Plus, RotateCcw, X } from 'lucide-react'
-import { AnimatePresence, motion } from 'motion/react'
-import { useState } from 'react'
-import { ConfirmButton } from '@/components/confirm-button'
+import { motion } from 'motion/react'
 import { RoutineIcon } from '@/components/routine-icon'
 import { ScreenTitle } from '@/components/screen-title'
-import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
 import { Spotlight } from '@/components/ui/spotlight-new'
-import { describeExercise, prettyDate, today } from '@/lib/format'
+import { WorkoutEditor } from '@/components/workout-editor'
+import { prettyDate, today } from '@/lib/format'
+import { unlockSound } from '@/lib/rest'
 import { ROUTINE_STYLE } from '@/lib/routine-style'
 import type { SetData } from '@/lib/use-data'
-import {
-  byDate, cleanWorkout, convert, lastEntry, ROUTINES, weekOf,
-  type Data, type Draft, type DraftExercise, type RoutineKey, type Workout,
-} from '@/lib/workouts'
+import { useWakeLock } from '@/lib/use-wake-lock'
+import { byDate, DEFAULT_REST, ROUTINES, startDraft, weekOf, type Data, type RoutineKey, type Workout } from '@/lib/workouts'
 
 type Props = { data: Data; setData: SetData; onFinish: (workout: Workout) => void }
 
 export function LogScreen({ data, setData, onFinish }: Props) {
+  useWakeLock(!!data.draft)
   if (!data.draft) return <Home data={data} setData={setData} />
-  return <DraftForm data={data} draft={data.draft} setData={setData} onFinish={onFinish} />
-}
 
-const FIELD = 'h-12 rounded-xl border-0 bg-secondary text-center text-lg font-semibold tabular-nums dark:bg-secondary'
+  return (
+    <WorkoutEditor mode="log" workouts={data.workouts} draft={data.draft}
+        onChange={(draft) => setData((d) => ({ ...d, draft }))}
+        onTick={() => { unlockSound(); setData((d) => ({ ...d, restEnd: Date.now() + (d.restSeconds ?? DEFAULT_REST) * 1000 })) }}
+        onCancel={() => setData((d) => ({ ...d, draft: null, restEnd: undefined }))}
+        onSave={(workout) => {
+          setData((d) => ({ ...d, workouts: [...d.workouts, workout], draft: null, restEnd: undefined }))
+          onFinish(workout)
+        }} />
+  )
+}
 
 function Home({ data, setData }: { data: Data; setData: SetData }) {
   const start = (routine: RoutineKey) =>
-    setData((d) => ({ ...d, draft: { id: Date.now(), date: today(), routine, unit: d.unit, exercises: [] } }))
+    setData((d) => ({ ...d, restEnd: undefined, draft: startDraft(d.workouts, routine, d.unit, today(), Date.now()) }))
 
   const now = today()
   const week = weekOf(now)
@@ -92,168 +96,5 @@ function Home({ data, setData }: { data: Data; setData: SetData }) {
         })}
       </div>
     </div>
-  )
-}
-
-function DraftForm({ data, draft, setData, onFinish }: Props & { draft: Draft }) {
-  const [custom, setCustom] = useState('')
-  const [error, setError] = useState('')
-  const update = (changes: Partial<Draft>) => {
-    setError('')
-    setData((d) => ({ ...d, draft: d.draft && { ...d.draft, ...changes } }))
-  }
-  const setExercises = (exercises: DraftExercise[]) => update({ exercises })
-
-  const add = (name: string) => {
-    if (!name || draft.exercises.some((e) => e.name === name)) return
-    const ex = draft.routine === 'recovery' ? { name, minutes: '' } : { name, sets: [{ weight: '', reps: '' }] }
-    setExercises([...draft.exercises, ex])
-    setCustom('')
-  }
-
-  // Preset exercises plus any custom ones logged before under this routine.
-  const logged = data.workouts.filter((w) => w.routine === draft.routine).flatMap((w) => w.exercises.map((e) => e.name))
-  const names = [...new Set([...ROUTINES[draft.routine].exercises, ...logged])]
-    .filter((n) => !draft.exercises.some((e) => e.name === n))
-
-  const finish = () => {
-    const workout = cleanWorkout(draft)
-    if (!workout) {
-      setError(draft.routine === 'recovery' ? 'Enter minutes for at least one activity.' : 'Enter reps for at least one set.')
-      return
-    }
-    setData((d) => ({ ...d, workouts: [...d.workouts, workout], draft: null }))
-    onFinish(workout)
-  }
-
-  return (
-    <div className="space-y-4">
-      <ScreenTitle eyebrow="In progress">
-        <span className="flex items-center gap-3"><RoutineIcon routine={draft.routine} />{ROUTINES[draft.routine].label} day</span>
-      </ScreenTitle>
-      <Input type="date" className="h-11 w-auto appearance-none rounded-full border-0 bg-card px-4 font-medium dark:bg-card"
-        aria-label="Workout date" value={draft.date} onChange={(e) => update({ date: e.target.value || today() })} />
-
-      <AnimatePresence initial={false}>
-        {draft.exercises.map((ex, i) => (
-          <motion.div key={ex.name} layout initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }} transition={{ type: 'spring', bounce: 0.2, duration: 0.4 }}>
-            <ExerciseCard data={data} draft={draft} exercise={ex}
-              onChange={(next) => setExercises(draft.exercises.map((e, j) => (j === i ? next : e)))}
-              onRemove={() => setExercises(draft.exercises.filter((_, j) => j !== i))} />
-          </motion.div>
-        ))}
-      </AnimatePresence>
-
-      <section className="space-y-3">
-        <h2 className="text-xl font-bold">{draft.routine === 'recovery' ? 'Add an activity' : 'Add an exercise'}</h2>
-        <div className="flex flex-wrap gap-2">
-          {names.map((n) => (
-            <motion.button key={n} type="button" whileTap={{ scale: 0.94 }} onClick={() => add(n)}
-              className="flex h-11 items-center gap-1.5 rounded-full bg-card px-4 text-sm font-semibold shadow-sm">
-              <Plus className="size-4 text-primary" />{n}
-            </motion.button>
-          ))}
-        </div>
-        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); add(custom.trim()) }}>
-          <Input className="h-11 rounded-full border-0 bg-card px-4 dark:bg-card" placeholder="Or type your own"
-            aria-label="Custom exercise name" maxLength={60} value={custom} onChange={(e) => setCustom(e.target.value)} />
-          <Button type="submit" variant="secondary" className="h-11 rounded-full px-5">Add</Button>
-        </form>
-      </section>
-
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <Button className="h-13 w-full rounded-full text-base font-semibold shadow-lg shadow-primary/25" onClick={finish}>
-        Finish workout
-      </Button>
-      <div className="text-center">
-        <ConfirmButton title="Discard this workout?" description="What you typed will be lost." action="Discard"
-          onConfirm={() => setData((d) => ({ ...d, draft: null }))}>
-          Discard workout
-        </ConfirmButton>
-      </div>
-    </div>
-  )
-}
-
-type CardProps = {
-  data: Data
-  draft: Draft
-  exercise: DraftExercise
-  onChange: (next: DraftExercise) => void
-  onRemove: () => void
-}
-
-function ExerciseCard({ data, draft, exercise, onChange, onRemove }: CardProps) {
-  const last = lastEntry(data.workouts, exercise.name)
-  const sets = exercise.sets
-  const untouched = sets?.every((s) => !s.weight && !s.reps)
-
-  const repeatLast = () => {
-    if (!last?.sets) return
-    onChange({
-      ...exercise,
-      sets: last.sets.map((s) => ({ weight: s.weight ? String(convert(s.weight, last.unit, draft.unit)) : '', reps: String(s.reps) })),
-    })
-  }
-
-  return (
-    <Card className="rounded-3xl border-0 ring-0">
-      <CardContent className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-lg font-bold">{exercise.name}</h3>
-          <Button variant="ghost" className="size-11 rounded-full text-muted-foreground" aria-label={`Remove ${exercise.name}`} onClick={onRemove}>
-            <X className="size-5" />
-          </Button>
-        </div>
-        {last && (
-          <p className="text-sm text-muted-foreground">
-            Last ({prettyDate(last.date)}): {describeExercise(last, last.unit, data.unit)}
-          </p>
-        )}
-        {sets ? (
-          <>
-            <div aria-hidden className="grid grid-cols-[1.5rem_1fr_1fr_2.75rem] gap-2 text-center text-xs font-semibold text-muted-foreground uppercase">
-              <span>Set</span><span>{draft.unit}</span><span>Reps</span>
-            </div>
-            {sets.map((set, i) => {
-              const patch = (changes: Partial<typeof set>) =>
-                onChange({ ...exercise, sets: sets.map((s, j) => (j === i ? { ...s, ...changes } : s)) })
-              return (
-                <div key={i} className="grid grid-cols-[1.5rem_1fr_1fr_2.75rem] items-center gap-2">
-                  <span className="text-center text-sm font-bold text-muted-foreground">{i + 1}</span>
-                  <Input type="number" inputMode="decimal" min="0" step="any" className={FIELD} value={set.weight}
-                    placeholder="–" aria-label={`Set ${i + 1} weight (${draft.unit})`}
-                    onChange={(e) => patch({ weight: e.target.value })} />
-                  <Input type="number" inputMode="numeric" min="0" className={FIELD} value={set.reps}
-                    placeholder="–" aria-label={`Set ${i + 1} reps`} onChange={(e) => patch({ reps: e.target.value })} />
-                  <Button variant="ghost" className="size-11 rounded-full text-muted-foreground" aria-label={`Remove set ${i + 1}`}
-                    onClick={() => onChange({ ...exercise, sets: sets.filter((_, j) => j !== i) })}>
-                    <X className="size-4" />
-                  </Button>
-                </div>
-              )
-            })}
-            <div className="flex gap-2">
-              <Button variant="secondary" className="h-11 flex-1 rounded-full"
-                onClick={() => onChange({ ...exercise, sets: [...sets, { ...(sets.at(-1) ?? { weight: '', reps: '' }) }] })}>
-                <Plus /> Add set
-              </Button>
-              {last?.sets && untouched && (
-                <Button variant="secondary" className="h-11 flex-1 rounded-full" onClick={repeatLast}>
-                  <RotateCcw /> Repeat last
-                </Button>
-              )}
-            </div>
-          </>
-        ) : (
-          <label className="flex items-center gap-3">
-            <Input type="number" inputMode="numeric" min="0" className={FIELD} placeholder="–" aria-label="Minutes"
-              value={exercise.minutes} onChange={(e) => onChange({ ...exercise, minutes: e.target.value })} />
-            <span className="text-sm font-semibold text-muted-foreground">minutes</span>
-          </label>
-        )}
-      </CardContent>
-    </Card>
   )
 }

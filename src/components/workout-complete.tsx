@@ -1,14 +1,18 @@
-import { Check } from 'lucide-react'
+import { Check, Trophy } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { Dialog } from 'radix-ui'
 import { BackgroundGradient } from '@/components/ui/background-gradient'
 import { Button } from '@/components/ui/button'
+import { histories } from '@/lib/progress'
 import { ROUTINES, summarize, type Workout } from '@/lib/workouts'
 
-export function WorkoutComplete({ workout, onDone }: { workout: Workout | null; onDone: () => void }) {
+export function WorkoutComplete({ workout, all, onDone }: { workout: Workout | null; all: Workout[]; onDone: () => void }) {
   const reduce = useReducedMotion()
   if (!workout) return null
   const totals = summarize(workout)
+  const records = histories(all, workout.unit)
+    .filter((h) => h.sessions.some((s) => s.id === workout.id && s.record))
+    .map((h) => h.name)
   const stats: [string, string][] = workout.routine === 'recovery'
     ? [[String(totals.exercises), 'Activities'], [String(totals.minutes), 'Minutes']]
     : [[String(totals.exercises), 'Exercises'], [String(totals.sets), 'Sets'],
@@ -36,6 +40,11 @@ export function WorkoutComplete({ workout, onDone }: { workout: Workout | null; 
                   </div>
                 ))}
               </dl>
+              {records.length > 0 && (
+                <p className="mb-4 flex items-center justify-center gap-2 text-sm font-semibold">
+                  <Trophy aria-hidden className="size-4 shrink-0" /> New record: {records.join(', ')}
+                </p>
+              )}
               <Button className="h-12 w-full rounded-full text-base font-semibold" onClick={onDone}>Done</Button>
             </BackgroundGradient>
           </motion.div>
